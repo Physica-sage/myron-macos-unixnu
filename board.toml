@@ -60,7 +60,6 @@ fd = "Build/myronPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 submodules = [
   "Common/Mu",
   "Common/Mu_OEM_Sample",
-  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
 ]
 patches = [
   "Resources/MuPatches/Boot-Manager.patch",
