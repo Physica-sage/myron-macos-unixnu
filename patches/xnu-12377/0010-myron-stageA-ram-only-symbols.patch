@@ -1,0 +1,46 @@
+From: myron-macos-unixnu Stage A bring-up <noreply@example.com>
+Subject: [PATCH 10/10] bsd: provide Stage A RAM-only fallback symbols when storage/owner-root are disabled
+
+In Stage A pure RAM-only bring-up (CONFIG_XNU_NATIVE_UFS,
+CONFIG_XNU_SOURCE_STORAGE, CONFIG_XNU_OWNER_ROOT_AUDIT, and
+CONFIG_XNU_OWNER_DATA_MOUNT all disabled so the kernel has zero physical
+storage/UFS write paths), the macOS 27.3 OS profile patches still
+reference four symbols:
+  - native_exit_trace (bsd/kern/kern_exit.c, weak_import)
+  - native_gpu_addon_stage (security/mac_vfs.c)
+  - native_owner_root_accepted / native_owner_root_mount_device
+    (bsd/vfs/vfs_syscalls.c)
+
+Provide zero-initialized / weak no-op fallbacks guarded so they compile
+out automatically whenever XNU_OWNER_ROOT_AUDIT / XNU_OWNER_DATA_MOUNT
+or an external trace archive is enabled in later stages.
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1604,3 +1604,14 @@ netboot_root(void)
+ 	return 0;
+ }
+ #endif
++
++#if !(defined(XNU_OWNER_ROOT_AUDIT) && XNU_OWNER_ROOT_AUDIT)
++volatile int native_owner_root_accepted = 0;
++volatile dev_t native_owner_root_mount_device = NODEV;
++#endif
++
++void native_exit_trace(int pid, const char *name, int status) __attribute__((weak));
++__attribute__((weak)) void
++native_exit_trace(int pid __unused, const char *name __unused, int status __unused)
++{
++}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9076,3 +9076,7 @@ SYSCTL_PROC(_kern, OID_AUTO, is_mte_enabled,
+     CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+     0, 0, sysctl_is_mte_enabled, "I", "Return whether MTE is enabled");
+ #endif /* HAS_MTE && (DEBUG || DEVELOPMENT) */
++
++#if !(defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT)
++volatile int native_gpu_addon_stage = 0;
++#endif

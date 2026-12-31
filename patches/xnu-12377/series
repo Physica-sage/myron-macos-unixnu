@@ -9,3 +9,4 @@
 0007-outside-memory-cache-sync.patch
 0008-vm-align-64bit-user-va-16k.patch
 0009-darwin26-posix-spawnattr.patch
+0010-myron-stageA-ram-only-symbols.patch

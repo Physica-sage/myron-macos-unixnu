@@ -10,7 +10,9 @@
  */
 / {
 	model = "Xiaomi Redmi K90 Pro Max (myron)";
-	compatible = "xiaomi,myron", "qcom,canoe-mtp", "qcom,canoe", "qcom,sm8850";
+	compatible = "xiaomi,myron", "qcom,canoe-mtp", "qcom,canoe", "qcom,canoep-mtp", "qcom,canoep", "qcom,mtp", "qcom,sm8850";
+	qcom,msm-id = <0x295 0x20000>, <0x294 0x10000>, <0x294 0x20000>, <0x1000294 0x10000>, <0x295 0x10000>, <0x1000295 0x10000>, <0x1000294 0x20000>, <0x1000295 0x20000>;
+	qcom,board-id = <0x8 0x0>;
 
 	chosen {
 		stdout-path = "/soc@0/serial@a9c000:115200n8";
