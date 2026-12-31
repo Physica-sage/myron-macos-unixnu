@@ -1,0 +1,243 @@
+name: Stage A macOS 27.3 (4K) Cloud Build
+
+# Pure open-source Stage A build for Redmi K90 Pro Max (myron, SM8850, 16 GB).
+# Runs on free GitHub-hosted macos-26 (Apple Silicon) runner with preinstalled Xcode 26.6.
+# Compliance: ZERO proprietary Apple binaries/kexts/IPSWs, ZERO vendor blobs, and ZERO
+# private device data are ever committed to Git or uploaded as public workflow artifacts.
+# Prelink is verified in-runner against Apple's official CDN kernelcache, while only
+# open-source outputs (SILICIUM_UEFI.fd, BootShim.bin, mach.development, myron.adt, logs)
+# are uploaded as artifacts; final prelink + boot.img packing runs locally with user's IPSW.
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: "What to build in this run"
+        type: choice
+        default: "all"
+        options:
+          - all
+          - uefi-only
+          - kernel-only
+      uefi_target:
+        description: "EDK II build target (DEBUG enables framebuffer serial console)"
+        type: choice
+        default: "DEBUG"
+        options:
+          - DEBUG
+          - RELEASE
+      unixnu_rev:
+        description: "Pinned upstream UniXNU/UniXNU commit"
+        type: string
+        default: "061e9f2b7545d7fbe5771ced7fb11b8daef902b6"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myron-stageA-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stageA:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      UNIXNU_OS_PROFILE: "macos-27.3-26C5035r"
+      UNIXNU_DEFCONFIG: "myron_macos27_4k_defconfig"
+      UNIXNU_REV: ${{ inputs.unixnu_rev || '061e9f2b7545d7fbe5771ced7fb11b8daef902b6' }}
+      MU_SILICIUM_REV: "990ac6e0c4fdfcc2af6976f1c93e76b9b1eade67"
+      BUILD_TARGET: ${{ inputs.build_target || 'all' }}
+      UEFI_TARGET: ${{ inputs.uefi_target || 'DEBUG' }}
+
+    steps:
+      - name: Checkout myron-macos-unixnu
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Run Stage A offline security and memory-map audits
+        run: |
+          set -euo pipefail
+          python3 device/scripts/audit_uefi_zero_write.py
+          python3 device/uefi-overlay/validate_memory_map.py
+
+      - name: Select Xcode 26.x
+        run: |
+          set -euo pipefail
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "::error::No Xcode installation found"; exit 1; }
+          sudo xcode-select -s "${XCODE_DEV%/Contents/Developer}" || true
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk macosx --show-sdk-version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Restore Homebrew cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-myron-macos26-v1
+
+      - name: Install host tools and configure CLANG_BIN
+        run: |
+          set -euo pipefail
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf zstd openssl@3
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="${{ github.workspace }}/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          dtc -I dts -O dtb -i device/soc/sm8850/dts device/dts/myron.dts -o "${{ runner.temp }}/myron-board.dtb"
+          ls -lh "${{ runner.temp }}/myron-board.dtb"
+          df -h "${{ github.workspace }}"
+
+      - name: Checkout pinned upstream UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.UNIXNU_REV }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: Checkout pinned Mu-Silicium and apply audited pure-OSS myron overlay
+        if: env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'uefi-only'
+        run: |
+          set -euo pipefail
+          git init uefi-myron
+          git -C uefi-myron remote add origin https://github.com/Project-Silicium/Mu-Silicium.git
+          git -C uefi-myron fetch --depth 1 origin "$MU_SILICIUM_REV"
+          git -C uefi-myron checkout --detach FETCH_HEAD
+          mkdir -p uefi-myron/Platforms/Xiaomi uefi-myron/Resources/Configs uefi-myron/Resources/MuPatches
+          rm -rf uefi-myron/Platforms/Xiaomi/myronPkg
+          rsync -a device/uefi-overlay/Platforms/Xiaomi/myronPkg/ uefi-myron/Platforms/Xiaomi/myronPkg/
+          cp device/uefi-overlay/Resources/Configs/myron.toml uefi-myron/Resources/Configs/myron.toml
+          cp device/uefi-overlay/Resources/MuPatches/*.patch uefi-myron/Resources/MuPatches/
+          cp device/uefi-overlay/BootShim/BootShim.S uefi-myron/BootShim/BootShim.S
+          rsync -a device/uefi-overlay/Silicon/Qualcomm/KaanapaliPkg/Library/PlatformSecLib/ \
+            uefi-myron/Silicon/Qualcomm/KaanapaliPkg/Library/PlatformSecLib/
+          rsync -a device/uefi-overlay/Silicon/Silicium/SiliciumPkg/ \
+            uefi-myron/Silicon/Silicium/SiliciumPkg/
+
+      - name: Restore UniXNU fetched git sources cache
+        uses: actions/cache@v4
+        with:
+          path: UniXNU/out/feeds
+          key: unixnu-feeds-${{ env.UNIXNU_REV }}-v1
+
+      - name: Configure UniXNU and fetch sources
+        working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig "$UNIXNU_DEFCONFIG" -D "${{ github.workspace }}/device" --os "$UNIXNU_OS_PROFILE"
+          ./unixnu fetch -D "${{ github.workspace }}/device" --os "$UNIXNU_OS_PROFILE"
+          ./unixnu status --json -D "${{ github.workspace }}/device" --os "$UNIXNU_OS_PROFILE" | tee "${{ runner.temp }}/status.json"
+
+      - name: Build pure-OSS myronPkg UEFI (SILICIUM_UEFI.fd + BootShim.bin)
+        if: env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'uefi-only'
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu build firmware -D "${{ github.workspace }}/device" --os "$UNIXNU_OS_PROFILE" \
+            --uefi "${{ github.workspace }}/uefi-myron" --target "$UEFI_TARGET"
+          LLVM_PREFIX=$(brew --prefix llvm)
+          "$LLVM_PREFIX/bin/clang" -target aarch64-none-elf -x assembler-with-cpp \
+            -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000 -DREQUIRES_KERNEL_HEADER=1 \
+            -c "${{ github.workspace }}/uefi-myron/BootShim/BootShim.S" -o "${{ runner.temp }}/BootShim.o"
+          "$LLVM_PREFIX/bin/llvm-objcopy" -O binary "${{ runner.temp }}/BootShim.o" "${{ runner.temp }}/BootShim.bin"
+          ls -lh "${{ runner.temp }}/BootShim.bin" \
+            "${{ github.workspace }}/uefi-myron/Build/myronPkg/${UEFI_TARGET}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+
+      - name: Restore XNU compile cache
+        if: env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'kernel-only'
+        id: cache-xnu
+        uses: actions/cache@v4
+        with:
+          path: |
+            UniXNU/out/myron/macos-27.3-26C5035r/myron_macos27_4k/tree/build/xnu/ios-obj
+            UniXNU/out/myron/macos-27.3-26C5035r/myron_macos27_4k/tree/.cache/xnu-work
+            UniXNU/out/myron/macos-27.3-26C5035r/myron_macos27_4k/tree/.cache/fakeroot
+            UniXNU/out/myron/macos-27.3-26C5035r/myron_macos27_4k/tree/.cache/sources
+          key: xnu-myron-4k-${{ env.UNIXNU_REV }}-${{ hashFiles('device/configs/myron_macos27_4k_defconfig', 'device/patches/xnu-12377/**', 'device/soc/sm8850/patches/xnu-12377/**') }}
+
+      - name: Build native 4 KiB XNU 12377 and verify macOS 27.3 prelink in-runner
+        if: env.BUILD_TARGET == 'all' || env.BUILD_TARGET == 'kernel-only'
+        working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          XNU_EXTRA_CFLAGS: "-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -fmacro-prefix-map=${{ github.workspace }}/UniXNU/out/myron/macos-27.3-26C5035r/myron_macos27_4k/tree/.cache/xnu-work=xnu -fmacro-prefix-map=${{ github.workspace }}/UniXNU/.cache/xnu-work=xnu -fmacro-prefix-map=${{ github.workspace }}/UniXNU=."
+        run: |
+          set -euo pipefail
+          ./unixnu build kernel -D "${{ github.workspace }}/device" --os "$UNIXNU_OS_PROFILE"
+          WORK="out/myron/macos-27.3-26C5035r/myron_macos27_4k"
+          if [ -f "$WORK/kernel/kernel.macho" ] && [ -f drivers/DarwinBoot/Test/test-kernel-parser.py ]; then
+            python3 drivers/DarwinBoot/Test/test-kernel-parser.py "$WORK/kernel/kernel.macho" | tee "${{ runner.temp }}/darwinboot-parser.log"
+          fi
+          ls -lh "$WORK/kernel/kernel.json" \
+            "$WORK/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+
+      - name: Collect ONLY pure open-source artifacts and verification logs
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="${{ github.workspace }}/oss-artifacts"
+          mkdir -p "$OUT/logs"
+          cp -f "${{ runner.temp }}/status.json" "$OUT/" 2>/dev/null || true
+          cp -f "${{ runner.temp }}/myron-board.dtb" "$OUT/" 2>/dev/null || true
+          cp -f "${{ runner.temp }}/BootShim.bin" "$OUT/" 2>/dev/null || true
+          cp -f "${{ runner.temp }}/darwinboot-parser.log" "$OUT/logs/" 2>/dev/null || true
+          FD="${{ github.workspace }}/uefi-myron/Build/myronPkg/${UEFI_TARGET}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          [ -f "$FD" ] && cp -f "$FD" "$OUT/SILICIUM_UEFI.fd"
+          WORK="${{ github.workspace }}/UniXNU/out/myron/macos-27.3-26C5035r/myron_macos27_4k"
+          [ -f "$WORK/kernel/kernel.json" ] && cp -f "$WORK/kernel/kernel.json" "$OUT/"
+          [ -f "$WORK/kernel/kernel.failed.json" ] && cp -f "$WORK/kernel/kernel.failed.json" "$OUT/logs/"
+          MACH="$WORK/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+          [ -f "$MACH" ] && cp -f "$MACH" "$OUT/mach.development.bcm2837.unstripped.noctf"
+          [ -d "$WORK/logs" ] && cp -f "$WORK/logs/"*.log "$OUT/logs/" 2>/dev/null || true
+          # Hard compliance guard: ensure NO Apple prelinked kernel.macho / IPSW / DMG enters public artifacts
+          if find "$OUT" -name 'kernel.macho' -o -name '*.ipsw' -o -name '*.dmg' -o -name '*kernelcache*' | grep -q .; then
+            echo "::error::Proprietary Apple binary detected in oss-artifacts!"
+            exit 1
+          fi
+          (cd "$OUT" && find . -type f | sort | xargs shasum -a 256 > SHA256SUMS.txt)
+          cat "$OUT/SHA256SUMS.txt"
+
+      - name: Upload pure open-source Stage A artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: myron-stageA-oss-${{ env.UEFI_TARGET }}-${{ github.run_id }}
+          path: oss-artifacts/
+          retention-days: 7
+          if-no-files-found: warn

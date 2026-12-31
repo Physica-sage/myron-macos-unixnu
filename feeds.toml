@@ -1,0 +1,5 @@
+# Local self-contained SM8850 SoC layer (no broken external repo dependencies).
+[[source]]
+name = "sm8850"
+kind = "soc"
+local = "soc/sm8850"

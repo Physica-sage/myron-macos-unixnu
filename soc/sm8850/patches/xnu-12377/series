@@ -1,0 +1,5 @@
+# SM8850 (canoe) Stage A XNU 12377 SoC patches (applied between arch and os).
+# - 0001-gunyah-virtual-timer-only.patch: avoids CNTP_CTL_EL0 write trap under Qualcomm Gunyah EL2.
+# - 0002-sheng-platform-power.patch: provides bsd_init.c hook context expected by os:zzz-boot-progress.patch.
+0001-gunyah-virtual-timer-only.patch
+0002-sheng-platform-power.patch

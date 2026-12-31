@@ -1,0 +1,11 @@
+# Stage A 4 KiB SM8850 patch series for Redmi K90 Pro Max (myron) on macOS 27.3 (26C5035r).
+# Applied AFTER arch:patches/xnu/series, soc:patches/xnu-12377/series, and os:patches/xnu/series.
+0001-myron-platform-hooks.patch
+0002-unixnu-kernel-stack-shift.patch
+0003-sm8850-4k-39bit-va.patch
+0004-block-descriptor-pac.patch
+0005-arm64e-ptmf-workloop.patch
+0006-darwin26-lockdown-sysctl.patch
+0007-outside-memory-cache-sync.patch
+0008-vm-align-64bit-user-va-16k.patch
+0009-darwin26-posix-spawnattr.patch

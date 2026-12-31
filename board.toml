@@ -1,0 +1,163 @@
+# UniXNU Format 2 board definition for Redmi K90 Pro Max (myron, SM8850 Canoe, 16 GB RAM)
+# Stage A: Pure RAM-only bring-up targeting native 4 KiB macOS 27.3 (26C5035r, arm64e).
+# Zero UFS / GPT / NVRAM writes; pure open-source UEFI overlay + open-source XNU 12377.121.6.
+
+schema_version = 2
+
+[board]
+name = "myron"
+soc = "SM8850"
+soc_source = "sm8850"
+os_profile = "macos-27.3-26C5035r"
+description = "Redmi K90 Pro Max (myron, SM8850 Canoe, 16 GB) - Stage A 4 KiB macOS 27.3 RAM bring-up"
+kit = "myron"
+
+[arch]
+# Verified on real myron silicon (Q5/Q6): ID_AA64MMFR0_EL1 TGran4=supported, TGran16=unsupported.
+page_size = 4096
+
+[components]
+# Stage A pure RAM bring-up stack: zero UFS/storage/GPU drivers.
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "VerifiedRoot",
+]
+
+[kernel]
+defconfig = "myron_macos27_4k_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/macos.config"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu-12377/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-libpthread-kernel.py",
+  "component:AppleKeyStoreState",
+]
+
+[device_tree]
+source = "device:dts/myron.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+config = "myron"
+dsc = "Platforms/Xiaomi/myronPkg/myron.dsc"
+fd = "Build/myronPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+patches = [
+  "Resources/MuPatches/Boot-Manager.patch",
+  "Resources/MuPatches/Timer.patch",
+  "Resources/MuPatches/Usb-Bus.patch",
+  "Resources/MuPatches/Gic-Spurious.patch",
+  "Resources/MuPatches/iceland-assert-no-halt.patch",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Xiaomi",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+DEVICE_MODEL = "0"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "myron-macos27-stageA"
+
+[bootimg.image]
+# K90 Pro Max ABL uses init_boot ramdisk on header v4; header v0 delivers our RAM payload directly.
+header_version = 0
+kernel_compression = "gzip"
+append_dtb = true
+ramdisk_compression = "uefi-chunks"
+
+[adt.product.string]
+"artwork-display-gamut" = "sRGB"
+"product-soc-name" = "Qualcomm Snapdragon 8 Elite Gen 5"
+
+[adt.product.u32]
+"thin-bezel" = 1
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 65536
+
+[adt.chosen.u32]
+# SM8850 has no Apple CTRR hardware: keep kernel text writable in ml_unsafe_kernel_text_init().
+kernel-ctrr-to-be-enabled = 0
+
+[payload]
+volume = "MYRONESP"
+size_mib = 192
+timeout = 1
+loader = "firmware"
+title = "UniXNU macOS 27.3 Stage A (myron 4K)"
+dram_size = "0x300000000"
+panic_screen = true
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "vc-text=1",
+  "timebase-hz=24000000",
+  "timebase-user=1",
+  "acm_fastsim=1",
+  "kt_fixed_zones=120",
+  "vm_compression_limit=262144",
+  "use_contiguous_hint=0",
+  "-no_slto_panic",
+  "interrupt-masked-debug-mode=0",
+  "sched_preemption_disable_debug_mode=0",
+  "armcpu-spi-ipi=1",
+]
+
+[payload.adt]
+# Mac17,11 (K114cAP) chip_id matching profiles/os/macos-27.3-26C5035r; seed injected locally.
+chip_id = "6050"
+unique_chip_id = "required"
+owned_memory_size = "0x200000000"
+owned_memory_excluded_ranges = 64
+loader_inputs = true
+owned_memory_outside_ranges = 64
+packed_data_ramdisk = false
+
+[payload.runtime]
+# Disabled in Stage A: verify UEFI -> DarwinBoot -> XNU 12377 4K verbose console in pure RAM first.
+enabled = false
+tool = "scripts/build-boot-runtime.py"
+target = "macos27"
+build = "26C5035r"
+gpu_addon = false
+data_gib = 32
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "myron_macos27_4k_defconfig"
