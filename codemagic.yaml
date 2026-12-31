@@ -1,0 +1,52 @@
+# Pure open-source Codemagic CI configuration for Redmi K90 Pro Max (myron, SM8850).
+# Runs on free personal Apple Silicon mac_mini_m2 (8-core) with preinstalled Xcode 26.6.
+# Note: automatic push triggering is intentionally omitted to conserve monthly free Mac minutes;
+# start builds manually in the Codemagic UI or via the Codemagic REST API.
+
+workflows:
+  myron-all:
+    name: Myron Full Build (UEFI + 4K XNU 12377)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 26.6
+      vars:
+        UNIXNU_OS_PROFILE: "macos-27.3-26C5035r"
+        UNIXNU_DEFCONFIG: "myron_macos27_4k_defconfig"
+        UNIXNU_REV: "061e9f2b7545d7fbe5771ced7fb11b8daef902b6"
+        MU_SILICIUM_REV: "990ac6e0c4fdfcc2af6976f1c93e76b9b1eade67"
+        BUILD_TARGET: "all"
+        UEFI_TARGET: "DEBUG"
+    cache:
+      cache_paths:
+        - ~/Library/Caches/Homebrew
+    scripts:
+      - name: Build pure-OSS UEFI and native 4K XNU 12377
+        script: bash scripts/codemagic_build.sh
+    artifacts:
+      - oss-artifacts/*.zip
+      - oss-artifacts/SHA256SUMS.txt
+      - oss-artifacts/logs/*.log
+
+  myron-kernel-only:
+    name: Myron Kernel Only (4K XNU 12377 + UFS Probe)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 26.6
+      vars:
+        UNIXNU_OS_PROFILE: "macos-27.3-26C5035r"
+        UNIXNU_DEFCONFIG: "myron_macos27_4k_defconfig"
+        UNIXNU_REV: "061e9f2b7545d7fbe5771ced7fb11b8daef902b6"
+        BUILD_TARGET: "kernel-only"
+        UEFI_TARGET: "DEBUG"
+    cache:
+      cache_paths:
+        - ~/Library/Caches/Homebrew
+    scripts:
+      - name: Build native 4K XNU 12377 (kernel-only)
+        script: bash scripts/codemagic_build.sh
+    artifacts:
+      - oss-artifacts/*.zip
+      - oss-artifacts/SHA256SUMS.txt
+      - oss-artifacts/logs/*.log
