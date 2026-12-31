@@ -52,7 +52,21 @@ READ_LOCK_STATUS   = TRUE
   INF UniXNUPkg/Application/UniXNU/UniXNU.inf
   INF DarwinBootPkg/Driver/DarwinBoot.inf
 
-  !include QcomPkg/Extra.fdf.inc
+  # Pure open-source UI / BootManager / Policy modules (zero prebuilt binaries or MassStorage)
+  INF MdeModulePkg/Universal/Acpi/BootGraphicsResourceTableDxe/BootGraphicsResourceTableDxe.inf
+  INF MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
+  INF MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+  INF PcBdsPkg/MsBootPolicy/MsBootPolicy.inf
+
+  FILE FREEFORM = PCD (gOemPkgTokenSpaceGuid.PcdLogoFile) {
+    SECTION RAW = SiliciumPkg/Include/Resources/BootLogo.bmp
+    SECTION UI = "BootLogo.bmp"
+  }
+
+  FILE FREEFORM = PCD (gSiliciumPkgTokenSpaceGuid.PcdNoBootOSFile) {
+    SECTION RAW = SiliciumPkg/Include/Resources/NoBootOS.bmp
+    SECTION UI = "NoBootOS.bmp"
+  }
 
 [FV.FVMAIN_COMPACT]
 FvAlignment        = 8
