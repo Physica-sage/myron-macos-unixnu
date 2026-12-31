@@ -17,8 +17,9 @@ CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 CONFIG_XNU_TRUST_CACHE_RUNTIME=y
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 
-# Explicitly disabled for Stage A (pure RAM verbose console bring-up; no UFS or GPU touches)
-# CONFIG_XNU_NATIVE_UFS is not set
+# Stage B-1: strictly read-only SM8850 UFS diagnostic probe (default off without myron-ufs-probe boot-arg).
+# Zero SCSI write opcodes; full storage/owner-data mount and GPU remain disabled.
+CONFIG_XNU_NATIVE_UFS=y
 # CONFIG_XNU_SOURCE_STORAGE is not set
 # CONFIG_XNU_NATIVE_RAM_BLOCK is not set
 # CONFIG_XNU_OWNER_DATA_MOUNT is not set

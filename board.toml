@@ -47,6 +47,7 @@ archives = [
   "build-software-aes-bindings.py",
   "build-libpthread-kernel.py",
   "component:AppleKeyStoreState",
+  "device:scripts/build-myron-ufs-probe.py",
 ]
 
 [device_tree]

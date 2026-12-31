@@ -11,7 +11,7 @@ _Head:
 
 #if REQUIRES_KERNEL_HEADER == 1
 _StackBase:
-  .quad FD_BASE         /* Text Offset */
+  .quad 0               /* Text Offset: relative 0 for myron ABL (P3.39 verified); FD_BASE is used below */
 
 _StackSize:
   .quad (_Payload - _Head) + FD_SIZE /* Complete shim and payload */

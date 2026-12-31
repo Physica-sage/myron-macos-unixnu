@@ -70,7 +70,7 @@ def main() -> None:
     if board["payload"]["runtime"].get("enabled") is not False:
         fail("Stage A must keep [payload.runtime] enabled = false")
 
-    # 4. Validate defconfig Stage A invariants (4K, no UFS/OwnerData)
+    # 4. Validate defconfig Stage B-1 invariants (4K, read-only UFS probe only, no OwnerData/SourceStorage)
     cfg = (ROOT / "configs/myron_macos27_4k_defconfig").read_text(encoding="utf-8")
     for req in [
         "CONFIG_XNU_ARM64_16K_PAGES=n",
@@ -80,9 +80,20 @@ def main() -> None:
     ]:
         if req not in cfg:
             fail(f"defconfig missing required line: {req}")
-    for bad in ["CONFIG_XNU_NATIVE_UFS=y", "CONFIG_XNU_SOURCE_STORAGE=y", "CONFIG_XNU_OWNER_DATA_MOUNT=y"]:
+    for bad in ["CONFIG_XNU_SOURCE_STORAGE=y", "CONFIG_XNU_OWNER_DATA_MOUNT=y"]:
         if bad in cfg:
-            fail(f"Stage A defconfig must not enable storage option: {bad}")
+            fail(f"Stage B-1 defconfig must not enable write-capable storage option: {bad}")
+
+    # 4b. Verify BootShim text_offset=0 fix and strictly read-only UFS probe source
+    shim_txt = (ROOT / "uefi-overlay/BootShim/BootShim.S").read_text(encoding="utf-8")
+    if ".quad 0" not in shim_txt or ".quad FD_BASE" in shim_txt:
+        fail("BootShim.S must set ARM64 text_offset to .quad 0 (P3.39 myron ABL fix)")
+    probe_src = (ROOT / "package/MyronUfsProbe.cpp").read_text(encoding="utf-8")
+    for forbidden_tok in ("0x2a", "0x2A", "0x8a", "0x8A", "0x42", "WRITE_10", "WRITE_16", "UNMAP", "FORMAT_UNIT"):
+        if forbidden_tok in probe_src:
+            fail(f"Forbidden write/erase SCSI token '{forbidden_tok}' in MyronUfsProbe.cpp")
+    if 'PE_parse_boot_argn ("myron-ufs-probe"' not in probe_src:
+        fail("MyronUfsProbe.cpp must stay opt-in behind myron-ufs-probe boot-arg")
 
     # 5. Validate SoC and device patch series files exist
     total_patches = 0

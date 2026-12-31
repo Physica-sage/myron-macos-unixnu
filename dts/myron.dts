@@ -79,3 +79,7 @@
 		lcp_dare_region@880000000 { reg = <0x08 0x80000000 0x00 0x06000000>; no-map; };
 	};
 };
+
+/* Stage B-1: expose UFSHC and UFS PHY for strictly read-only SM8850 storage bring-up. */
+&ufs { status = "okay"; };
+&ufsphy { status = "okay"; };
