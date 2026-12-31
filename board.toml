@@ -88,10 +88,14 @@ SHIP_MODE = "FALSE"
 BUILDID_STRING = "myron-macos27-stageA"
 
 [bootimg.image]
-# K90 Pro Max ABL uses init_boot ramdisk on header v4; header v0 delivers our RAM payload directly.
-header_version = 0
-kernel_compression = "gzip"
-append_dtb = true
+# Hardware-proven on real myron silicon (P3.37 Q8/Q8b/Q8c):
+# - v0 without DTB bounces to fastboot; v0 + live.dtb resets early.
+# - v4 + uncompressed ARM64 Image + embed_ramdisk_in_kernel=true (UNXNFAT1 via
+#   BootShim 0xA70FF000 UNXNRDK1 mailbox) passed 181/181 4K frames on b5e638ba!
+header_version = 4
+kernel_compression = "none"
+append_dtb = false
+embed_ramdisk_in_kernel = true
 ramdisk_compression = "uefi-chunks"
 
 [adt.product.string]

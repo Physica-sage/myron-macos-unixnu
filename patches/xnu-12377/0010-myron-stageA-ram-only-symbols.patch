@@ -1,24 +1,26 @@
 From: myron-macos-unixnu Stage A bring-up <noreply@example.com>
-Subject: [PATCH 10/10] bsd: provide Stage A RAM-only fallback symbols when storage/owner-root are disabled
+Subject: [PATCH 10/10] bsd: provide strong Stage A RAM-only fallback symbols (zero chained-fixup imports)
 
 In Stage A pure RAM-only bring-up (CONFIG_XNU_NATIVE_UFS,
 CONFIG_XNU_SOURCE_STORAGE, CONFIG_XNU_OWNER_ROOT_AUDIT, and
 CONFIG_XNU_OWNER_DATA_MOUNT all disabled so the kernel has zero physical
-storage/UFS write paths), the macOS 27.3 OS profile patches still
-reference four symbols:
+storage/UFS write paths), the macOS 27.3 OS profile patches reference:
   - native_exit_trace (bsd/kern/kern_exit.c, weak_import)
   - native_gpu_addon_stage (security/mac_vfs.c)
   - native_owner_root_accepted / native_owner_root_mount_device
     (bsd/vfs/vfs_syscalls.c)
 
-Provide zero-initialized / weak no-op fallbacks guarded so they compile
-out automatically whenever XNU_OWNER_ROOT_AUDIT / XNU_OWNER_DATA_MOUNT
-or an external trace archive is enabled in later stages.
+In arm64e kernel linking, a weak/weak_import symbol emits an indirect
+authenticated pointer and a DYLD_CHAINED_FIXUPS import entry, which
+XnuPrelink (kc_image.py) rejects ("Chained fixup imports are not
+supported"). Provide strong non-weak Stage A fallbacks guarded by
+XNU_OWNER_ROOT_AUDIT / XNU_OWNER_DATA_MOUNT / XNU_BOOT_PROGRESS and call
+native_exit_trace directly so LC_DYLD_CHAINED_FIXUPS has zero imports.
 
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -1604,3 +1604,14 @@ netboot_root(void)
+@@ -1604,3 +1604,16 @@ netboot_root(void)
  	return 0;
  }
  #endif
@@ -28,11 +30,13 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 +volatile dev_t native_owner_root_mount_device = NODEV;
 +#endif
 +
-+void native_exit_trace(int pid, const char *name, int status) __attribute__((weak));
-+__attribute__((weak)) void
++#if !(defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS)
++void native_exit_trace(int pid, const char *name, int status);
++void
 +native_exit_trace(int pid __unused, const char *name __unused, int status __unused)
 +{
 +}
++#endif
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
@@ -44,3 +48,19 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +#if !(defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT)
 +volatile int native_gpu_addon_stage = 0;
 +#endif
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1606,10 +1606,8 @@ void
+ exit(proc_t p, struct exit_args *uap, int *retval)
+ {
+ 	/* exit-trace (BootUiTraceProbe.c, the board's): the user frames of a listed process's exit(), with the cache slide. */
+-	extern void native_exit_trace(int pid, const char *name, int status) __attribute__((weak_import));
+-	if (native_exit_trace) {
+-		native_exit_trace(proc_getpid(p), p->p_comm, (int)uap->rval);
+-	}
++	extern void native_exit_trace(int pid, const char *name, int status);
++	native_exit_trace(proc_getpid(p), p->p_comm, (int)uap->rval);
+ 	p->p_xhighbits = ((uint32_t)(uap->rval) & 0xFF000000) >> 24;
+ 	exit1(p, W_EXITCODE((uint32_t)uap->rval, 0), retval);
+ 
