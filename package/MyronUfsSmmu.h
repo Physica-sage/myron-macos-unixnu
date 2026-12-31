@@ -13,6 +13,7 @@ struct MyronSmmuPlan {
   uint32_t smr = 0;
   uint32_t s2cr = 0;
   bool reuse = false;
+  bool move = false;
   const char *error = nullptr;
 };
 
@@ -50,8 +51,9 @@ static inline MyronSmmuPlan myronPlanUfsSmmuBank(uint16_t stream, uint64_t dma, 
   uint32_t idr1 = read(0x24);
   unsigned banks = idr1 & 255U;
   p.pages = 1U << (((idr1 >> 28) & 7U) + 1U);
+  // SM8850 (QSMMU-v500) live hardware idr1=0x60000051 -> 128 global pages + 81 banks = 0xD1000 within 1 MiB MMIO window.
   if ((idr1 >> 31) || !count || p.pages > 128U || banks < 2U || banks > 128U ||
-      (p.pages + banks) * 4096U > 0xd0000U) {
+      (p.pages + banks) * 4096U > 0x100000U) {
     p.error = "unsupported SMMU geometry";
     return p;
   }
@@ -65,7 +67,7 @@ static inline MyronSmmuPlan myronPlanUfsSmmuBank(uint16_t stream, uint64_t dma, 
   for (unsigned i = 0; i < count; ++i) {
     uint32_t smr = read(0x800U + 4U * i);
     if (!(smr & 0x80000000U)) {
-      if (!p.reuse) p.slot = i;
+      if (!p.reuse && !p.move) p.slot = i;
       continue;
     }
     uint32_t s2cr = read(0xc00U + 4U * i);
@@ -74,15 +76,30 @@ static inline MyronSmmuPlan myronPlanUfsSmmuBank(uint16_t stream, uint64_t dma, 
     bool ourBank = ((s2cr >> 16) & 3U) == 0 && (s2cr & 255U) == p.bank;
     if (match) {
       ++matches;
-      if (matches > 1U || mask || !ourBank) {
+      if (matches > 1U || mask) {
         p.slot = i;
         p.smr = smr;
         p.s2cr = s2cr;
         p.error = "conflicting UFS stream mapping";
         return p;
       }
-      p.reuse = true;
-      p.slot = i;
+      if (ourBank) {
+        p.reuse = true;
+        p.slot = i;
+      } else if (((s2cr >> 16) & 3U) == 0 && (s2cr & 255U) < banks &&
+                 (read((p.pages + (s2cr & 255U)) * 4096U) & 1U) == 0) {
+        // Exact unmasked stream match on an existing bypass bank (e.g. ABL CB0): safe to move S2CR[slot] to p.bank.
+        p.move = true;
+        p.slot = i;
+        p.smr = smr;
+        p.s2cr = s2cr;
+      } else {
+        p.slot = i;
+        p.smr = smr;
+        p.s2cr = s2cr;
+        p.error = "conflicting UFS stream mapping";
+        return p;
+      }
     } else if (ourBank) {
       p.slot = i;
       p.smr = smr;
@@ -138,7 +155,9 @@ static inline const char *myronConfigureUfsSmmu(const MyronSmmuPlan &p, uint16_t
   if (!p.reuse) {
     write(0xc00U + 4U * p.slot, p.bank);
     if (read(0xc00U + 4U * p.slot) != p.bank) return "SMMU stream context readback";
-    write(0x800U + 4U * p.slot, 0x80000000U | stream);
+    if (!p.move) {
+      write(0x800U + 4U * p.slot, 0x80000000U | stream);
+    }
   }
   if (read(0x800U + 4U * p.slot) != (0x80000000U | stream) ||
       read(0xc00U + 4U * p.slot) != p.bank)

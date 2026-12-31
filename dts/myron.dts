@@ -80,6 +80,7 @@
 	};
 };
 
-/* Stage B-1: expose UFSHC and UFS PHY for strictly read-only SM8850 storage bring-up. */
+/* Stage B-1: expose UFSHC, UFS PHY, and APPS SMMU for strictly read-only SM8850 storage bring-up. */
+&apps_smmu { status = "okay"; };
 &ufs { status = "okay"; };
 &ufsphy { status = "okay"; };

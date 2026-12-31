@@ -337,45 +337,98 @@ void NativeUfs::runReadOnlyGpt (void)
   zero32 (virt, 16384);
   cacheClean (virt, 16384);
 
-  // Stop firmware request list cleanly before SMMU takeover
-  write32 (hc, 0x24, 0);
-  write32 (hc, 0x60, 0);
-  __asm__ volatile ("dsb sy" ::: "memory");
-  unsigned stopLoops = 10000;
-  while ((read32 (hc, 0x60) & 1U) && stopLoops--) {
-    IODelay (10);
-  }
-  if (read32 (hc, 0x60) & 1U) {
-    panic ("MYRON_UFS_P2 rsr did not stop");
+  // SM8850 (myron) hardware finding: ABL leaves the UFS link in manual Hibern8 (UICCMD=0x17, IS=0x400).
+  // Issue DME_HIBERNATE_EXIT (0x18) before any UTRL DMA transaction.
+  if (read32 (hc, 0x90) == 0x17U) {
+    if (!waitSet (hc, 0x30, 0x8U, 100000)) {
+      panic ("MYRON_UFS_P2 h8exit ucrdy timeout hcs=%08x", read32 (hc, 0x30));
+    }
+    write32 (hc, 0x20, 0x00000460U);
+    write32 (hc, 0x94, 0);
+    write32 (hc, 0x98, 0);
+    write32 (hc, 0x9c, 0);
+    write32 (hc, 0x90, 0x18U);
+    if (!waitSet (hc, 0x20, 0x400U, 200000)) {
+      panic ("MYRON_UFS_P2 h8exit uccs timeout is=%08x", read32 (hc, 0x20));
+    }
+    const uint32_t uicRc = read32 (hc, 0x98) & 0xffU;
+    if (uicRc != 0 || !waitSet (hc, 0x20, 0x20U, 200000)) {
+      panic ("MYRON_UFS_P2 h8exit failed rc=%x is=%08x hcs=%08x",
+             uicRc, read32 (hc, 0x20), read32 (hc, 0x30));
+    }
+    write32 (hc, 0x20, 0x00000460U);
   }
 
   uintptr_t smmu = mapPhys (MYRON_APPS_SMMU_BASE, MYRON_APPS_SMMU_SIZE, smmuMap);
   if (!smmu) {
     panic ("MYRON_UFS_P2 smmu map fail");
   }
-  MyronSmmuPlan plan = myronPlanUfsSmmu (MYRON_UFS_SMMU_STREAM, phys, 16384ULL,
-                                         [smmu] (unsigned off) { return read32 (smmu, off); });
-  if (plan.error) {
-    panic ("MYRON_UFS_P2 smmu plan=%s slot=%u smr=%08x s2cr=%08x",
-           plan.error, plan.slot, plan.smr, plan.s2cr);
-  }
-  const char *smmuErr = myronConfigureUfsSmmu (
-      plan, MYRON_UFS_SMMU_STREAM,
-      [smmu] (unsigned off) { return read32 (smmu, off); },
-      [smmu] (unsigned off, uint32_t val) {
-        write32 (smmu, off, val);
-        __asm__ volatile ("dsb sy" ::: "memory");
-      });
-  if (smmuErr) {
-    panic ("MYRON_UFS_P2 smmu cfg=%s slot=%u bank=%u", smmuErr, plan.slot, plan.bank);
+
+  // Hardware-verified zero-SMMU-write fast path: when phys < 4 GiB and ABL already mapped stream 0x60
+  // to an untouched Stage-1-bypass context bank (e.g. SMR[0]=0x80000060 -> CB0 with SCTLR.M=0), keep it!
+  unsigned activeBank = 0;
+  bool keepAblSmmu = false;
+  if (phys + 16384ULL <= 0x100000000ULL) {
+    const uint32_t smr0 = read32 (smmu, 0x800U);
+    const uint32_t s2cr0 = read32 (smmu, 0xc00U);
+    const uint32_t idr1 = read32 (smmu, 0x24U);
+    const unsigned pages = 1U << (((idr1 >> 28) & 7U) + 1U);
+    if (smr0 == (0x80000000U | MYRON_UFS_SMMU_STREAM) && ((s2cr0 >> 16) & 3U) == 0) {
+      const unsigned bk = s2cr0 & 0xffU;
+      if ((read32 (smmu, (pages + bk) * 4096U) & 1U) == 0) {
+        activeBank = bk;
+        keepAblSmmu = true;
+      }
+    }
   }
 
-  write32 (hc, 0x50, static_cast<uint32_t> (phys));
-  write32 (hc, 0x54, static_cast<uint32_t> (phys >> 32));
-  write32 (hc, 0x20, 0xffffffffU);
-  write32 (hc, 0x60, 1);
-  if (!waitSet (hc, 0x30, 0x2U, 100000)) {
-    panic ("MYRON_UFS_P2 utrl not ready hcs=%08x", read32 (hc, 0x30));
+  if (!keepAblSmmu) {
+    // Stop firmware request list cleanly before SMMU takeover (needed for >4 GiB DRAM buffers).
+    write32 (hc, 0x24, 0);
+    write32 (hc, 0x60, 0);
+    __asm__ volatile ("dsb sy" ::: "memory");
+    unsigned stopLoops = 10000;
+    while ((read32 (hc, 0x60) & 1U) && stopLoops--) {
+      IODelay (10);
+    }
+    if (read32 (hc, 0x60) & 1U) {
+      panic ("MYRON_UFS_P2 rsr did not stop");
+    }
+
+    MyronSmmuPlan plan = myronPlanUfsSmmu (MYRON_UFS_SMMU_STREAM, phys, 16384ULL,
+                                           [smmu] (unsigned off) { return read32 (smmu, off); });
+    if (plan.error) {
+      panic ("MYRON_UFS_P2 smmu plan=%s slot=%u smr=%08x s2cr=%08x",
+             plan.error, plan.slot, plan.smr, plan.s2cr);
+    }
+    const char *smmuErr = myronConfigureUfsSmmu (
+        plan, MYRON_UFS_SMMU_STREAM,
+        [smmu] (unsigned off) { return read32 (smmu, off); },
+        [smmu] (unsigned off, uint32_t val) {
+          write32 (smmu, off, val);
+          __asm__ volatile ("dsb sy" ::: "memory");
+        });
+    if (smmuErr) {
+      panic ("MYRON_UFS_P2 smmu cfg=%s slot=%u bank=%u", smmuErr, plan.slot, plan.bank);
+    }
+    activeBank = plan.bank;
+
+    write32 (hc, 0x50, static_cast<uint32_t> (phys));
+    write32 (hc, 0x54, static_cast<uint32_t> (phys >> 32));
+    write32 (hc, 0x20, 0xffffffffU);
+    write32 (hc, 0x60, 1);
+    if (!waitSet (hc, 0x30, 0x2U, 100000)) {
+      panic ("MYRON_UFS_P2 utrl not ready hcs=%08x", read32 (hc, 0x30));
+    }
+  } else {
+    write32 (hc, 0x24, 0);
+    write32 (hc, 0x20, 0xffffffffU);
+    if (!(read32 (hc, 0x60) & 1U)) {
+      write32 (hc, 0x60, 1);
+      if (!waitSet (hc, 0x30, 0x2U, 100000)) {
+        panic ("MYRON_UFS_P2 utrl not ready hcs=%08x", read32 (hc, 0x30));
+      }
+    }
   }
 
   const uint32_t ucdOffset = 4096, rspOffset = 512, prdtOffset = 1024, dataOffset = 8192;
@@ -399,7 +452,7 @@ void NativeUfs::runReadOnlyGpt (void)
     }
     const uint64_t ucdPhys = phys + ucdOffset;
     const uint32_t dd = readLen ? 2U : 0U;   // 2 = device-to-host (read only), 0 = no data
-    *reinterpret_cast<uint32_t *> (utrd + 0) = 0x10000000U | (dd << 25);
+    *reinterpret_cast<uint32_t *> (utrd + 0) = 0x01000000U | (dd << 25);
     *reinterpret_cast<uint32_t *> (utrd + 8) = 0x0fU;
     *reinterpret_cast<uint32_t *> (utrd + 16) = static_cast<uint32_t> (ucdPhys);
     *reinterpret_cast<uint32_t *> (utrd + 20) = static_cast<uint32_t> (ucdPhys >> 32);
@@ -448,7 +501,7 @@ void NativeUfs::runReadOnlyGpt (void)
     ucd[12] = 0x03;  // READ ATTRIBUTE
     ucd[13] = idn;
     const uint64_t ucdPhys = phys + ucdOffset;
-    *reinterpret_cast<uint32_t *> (utrd + 0) = 0x10000000U;
+    *reinterpret_cast<uint32_t *> (utrd + 0) = 0x01000000U;
     *reinterpret_cast<uint32_t *> (utrd + 8) = 0x0fU;
     *reinterpret_cast<uint32_t *> (utrd + 16) = static_cast<uint32_t> (ucdPhys);
     *reinterpret_cast<uint32_t *> (utrd + 20) = static_cast<uint32_t> (ucdPhys >> 32);
@@ -471,11 +524,14 @@ void NativeUfs::runReadOnlyGpt (void)
 
   uint32_t pwrBefore = 0, pwrAfter = 0;
   const uint32_t q0 = queryReadAttr (0x02, &pwrBefore);
-  // Wake UFS device well-known LU 0xD0 to ACTIVE if in PowerDown (zero user data touched)
-  const uint8_t ssu[6] = { 0x1b, 0, 0, 0, 0x10, 0 };
-  const UfsResult wake = scsiReadCmd (0xd0, ssu, 6, 0);
-  for (unsigned ms = 0; ms < 50; ++ms) {
-    IODelay (1000);
+  // Wake UFS device well-known LU 0xD0 to ACTIVE (0x11) if in PowerDown (0x33) — zero user data touched
+  UfsResult wake = { 0, 0, 0, 0 };
+  if (pwrBefore != 0x11U) {
+    const uint8_t ssu[6] = { 0x1b, 0, 0, 0, 0x10, 0 };
+    wake = scsiReadCmd (0xd0, ssu, 6, 0);
+    for (unsigned ms = 0; ms < 50; ++ms) {
+      IODelay (1000);
+    }
   }
   const uint32_t q1 = queryReadAttr (0x02, &pwrAfter);
 
@@ -491,7 +547,7 @@ void NativeUfs::runReadOnlyGpt (void)
     panic ("MYRON_UFS_P2 TUR fail src=%s phys=%llx bank=%u\n"
            "q0=%x pwr=%x->%x q1=%x wake=%x/%x/%x\n"
            "tur ocs=%x resp=%x scsi=%x sense=%06x is=%08x",
-           dmaSrc, static_cast<unsigned long long> (phys), plan.bank, q0, pwrBefore, pwrAfter, q1,
+           dmaSrc, static_cast<unsigned long long> (phys), activeBank, q0, pwrBefore, pwrAfter, q1,
            wake.ocs, wake.response, wake.scsi,
            turRes.ocs, turRes.response, turRes.scsi, turRes.sense, read32 (hc, 0x20));
   }
@@ -562,7 +618,7 @@ void NativeUfs::runReadOnlyGpt (void)
          "gpt=%x/%x sig=%016llx nent=%u esz=%u\n"
          "sda34=%x/%x name=[%s]\n"
          "ud_first=%llu ud_last=%llu",
-         dmaSrc, static_cast<unsigned long long> (phys), plan.bank, pwrBefore, pwrAfter,
+         dmaSrc, static_cast<unsigned long long> (phys), activeBank, pwrBefore, pwrAfter,
          vendorProd,
          capRes.ocs, capRes.scsi, lastLba, blockBytes,
          gptRes.ocs, gptRes.scsi, static_cast<unsigned long long> (gptSig), numEnt, entSize,
