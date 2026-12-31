@@ -6,7 +6,6 @@
 #include <Library/PcdLib.h>
 #include <Library/DebugLib.h>
 #include <Library/PrePiLib.h>
-#include <Library/DebugAgentLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/PlatformSecLib.h>
@@ -174,10 +173,6 @@ SecMain (VOID)
 
   // Print Firmware Version
   PrintFirmwareVersion ();
-
-  // Initialize Debug Agent
-  InitializeDebugAgent (DEBUG_AGENT_INIT_POSTMEM_SEC, NULL, NULL);
-  SaveAndSetDebugTimerInterrupt (TRUE);
 #endif
 
   // Initialize Memory & enable MMU
