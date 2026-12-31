@@ -316,7 +316,10 @@ void NativeUfs::runReadOnlyGpt (void)
   if (!virt) {
     dmaSrc = "alloc";
     IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions (
-        kernel_task, static_cast<IOOptionBits> (kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone),
+        kernel_task,
+        static_cast<IOOptionBits> (kIODirectionInOut) |
+        static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
+        static_cast<IOOptionBits> (kIOMemoryMapperNone),
         16384, 4096);
     if (!buf) {
       panic ("MYRON_UFS_P2 alloc fail");
@@ -544,9 +547,9 @@ void NativeUfs::runReadOnlyGpt (void)
       udLast = getLe64 (e + 40);
       unsigned k = 0;
       for (unsigned i = 0; i < 16; ++i) {
-        uint16_t ch = uint16_t (e[56 + i * 2]) | (uint16_t (e[57 + i * 2]) << 8);
+        const uint32_t ch = uint32_t (e[56 + i * 2]) | (uint32_t (e[57 + i * 2]) << 8);
         if (!ch) break;
-        udName[k++] = (ch >= 32 && ch <= 126) ? static_cast<char> (ch) : '?';
+        udName[k++] = (ch >= 32U && ch <= 126U) ? static_cast<char> (ch) : '?';
       }
       udName[k] = '\0';
     }
